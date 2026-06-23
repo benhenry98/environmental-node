@@ -50,6 +50,14 @@ void usart1_init(unsigned int ubrr) {
 }
 void usart1_print(const char* str) { while (*str) { while (!(UCSR1A & (1 << UDRE1))); UDR1 = *str++; } }
 
+// --- USART2 Engine (Added for ESP32 Physical Interface on Pins 16/17) ---
+void usart2_init(unsigned int ubrr) {
+    UBRR2H = (unsigned char)(ubrr >> 8); UBRR2L = (unsigned char)ubrr;
+    UCSR2B = (1 << TXEN2);                  // Enable Transmitter 2
+    UCSR2C = (1 << UCSZ21) | (1 << UCSZ20); // 8-bit characters frame
+}
+void usart2_print(const char* str) { while (*str) { while (!(UCSR2A & (1 << UDRE2))); UDR2 = *str++; } }
+
 // --- LCD Parallel Driver Engine ---
 void lcd_cmd(uint8_t cmd) {
     LCD_CTRL_PORT &= ~(1 << LCD_RS); // RS low for command
@@ -88,7 +96,6 @@ void lcd_init() {
     LCD_CTRL_PORT &= ~(1 << LCD_RS); // Clear RS pin (Instruction mode)
 
     // --- Hard-Coded 4-Bit Hardware Handshake Sequence ---
-    // Step 1: Tell it three times in 8-bit mode to look for a command pulse
     lcd_write_4bit(0x03);
     LCD_CTRL_PORT |= (1 << LCD_EN); _delay_us(1); LCD_CTRL_PORT &= ~(1 << LCD_EN); _delay_ms(5);
     
@@ -98,11 +105,10 @@ void lcd_init() {
     lcd_write_4bit(0x03);
     LCD_CTRL_PORT |= (1 << LCD_EN); _delay_us(1); LCD_CTRL_PORT &= ~(1 << LCD_EN); _delay_us(200);
 
-    // Step 2: Formally shift it into 4-bit bus mode (0x02 command structure)
+    // Step 2: Formally shift it into 4-bit bus mode
     lcd_write_4bit(0x02); 
     LCD_CTRL_PORT |= (1 << LCD_EN); _delay_us(1); LCD_CTRL_PORT &= ~(1 << LCD_EN); _delay_ms(2);
 
-    // --- Now the chip is locked in 4-bit mode. Dual-nibble functions will now work perfectly ---
     lcd_cmd(0x28); // 4-bit mode, 2 rows, 5x8 matrix font layout
     lcd_cmd(0x0C); // Display ON, Cursor OFF
     lcd_cmd(0x06); // Entry Mode: Auto-increment rightwards
@@ -157,7 +163,13 @@ int8_t read_dht(uint8_t *data) {
 
 // --- Executive Logic Execution ---
 int main(void) {
-    usart0_init(MYUBRR); usart1_init(MYUBRR); lcd_init(); adc_init(); i2c_init();
+    usart0_init(MYUBRR); 
+    usart1_init(MYUBRR); 
+    usart2_init(MYUBRR); // Fire up USART2 linked to Mega physical Pins 16 & 17
+    lcd_init(); 
+    adc_init(); 
+    i2c_init();
+    
     BUZZER_DDR |= (1 << BUZZER_BIT);
     
     char out_buf[64]; char line1[17]; char line2[17];
@@ -173,8 +185,9 @@ int main(void) {
         uint16_t temp = (dht_data[2] << 8) | dht_data[3];
 
         sprintf(out_buf, "T:%u|H:%u|G:%u|B:%ld\r\n", temp, hum, gas, raw_bmp);
-        usart0_print(out_buf); 
-        usart1_print(out_buf); 
+        usart0_print(out_buf); // Prints via USB
+        usart1_print(out_buf); // Prints via HM-10 BLE
+        usart2_print(out_buf); // Prints via physical Voltage Divider to ESP32 RX2
 
         // Clear display before updating values
         lcd_cmd(0x01); 
@@ -185,17 +198,19 @@ int main(void) {
         lcd_print(line1);
         
         // Print Row 2
-        if (gas > 150) { 
+        if (gas > 450) { 
             lcd_cmd(0xC0); 
             lcd_print("[CRITICAL WARNING]");
+            
+            // Integrated passive/active defensive alert routine
             BUZZER_PORT |= (1 << BUZZER_BIT);  
             _delay_ms(200);
             BUZZER_PORT &= ~(1 << BUZZER_BIT);
 
             for (int i = 0; i < 200; i++) {
-                BUZZER_PORT |= (1 << BUZZER_BIT);  // High
+                BUZZER_PORT |= (1 << BUZZER_BIT);  
                 _delay_us(500);
-                BUZZER_PORT &= ~(1 << BUZZER_BIT); // Low
+                BUZZER_PORT &= ~(1 << BUZZER_BIT); 
                 _delay_us(500);
             }
         } else {
